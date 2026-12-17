@@ -32,6 +32,7 @@ import (
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/ipn/store"
+	taildns "tailscale.com/net/dns"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
@@ -478,20 +479,103 @@ func (b *Bridge) stopDNSLocked() {
 	b.dnsPort = 0
 }
 
+// dnsManager returns the backend DNS manager that serves MagicDNS.
+// tailscale.com v1.104.x has no tsnet.Server.LookupIP helper, so lookups run
+// through the same in-process DNS manager the backend uses for MagicDNS.
+func (b *Bridge) dnsManager() *taildns.Manager {
+	b.mu.Lock()
+	srv := b.srv
+	b.mu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	sys := srv.Sys()
+	if sys == nil {
+		return nil
+	}
+	m, ok := sys.DNSManager.GetOK()
+	if !ok {
+		return nil
+	}
+	return m
+}
+
+// queryDNS runs one DNS query packet through the backend resolver.
+func (b *Bridge) queryDNS(ctx context.Context, query []byte, family string) ([]byte, error) {
+	m := b.dnsManager()
+	if m == nil {
+		return nil, errors.New("tailscale dns manager is not ready")
+	}
+	return m.Query(ctx, query, family, netip.AddrPort{})
+}
+
+// lookupIPs resolves one MagicDNS name and returns its A or AAAA addresses.
+func (b *Bridge) lookupIPs(ctx context.Context, name, family string) ([]netip.Addr, error) {
+	qtype := dnsmessage.TypeA
+	if family == "ip6" {
+		qtype = dnsmessage.TypeAAAA
+	}
+	qname, err := dnsmessage.NewName(strings.TrimSuffix(name, ".") + ".")
+	if err != nil {
+		return nil, err
+	}
+	msg := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: dnsQueryID, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: qname, Type: qtype, Class: dnsmessage.ClassINET}},
+	}
+	packed, err := msg.Pack()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := b.queryDNS(ctx, packed, family)
+	if err != nil {
+		return nil, err
+	}
+	var parsed dnsmessage.Message
+	if err := parsed.Unpack(resp); err != nil {
+		return nil, err
+	}
+	ips := make([]netip.Addr, 0, len(parsed.Answers))
+	for _, ans := range parsed.Answers {
+		switch body := ans.Body.(type) {
+		case *dnsmessage.AResource:
+			ips = append(ips, netip.AddrFrom4(body.A))
+		case *dnsmessage.AAAAResource:
+			ips = append(ips, netip.AddrFrom16(body.AAAA))
+		}
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no address records for %s", name)
+	}
+	return ips, nil
+}
+
+// dnsQueryID is any non-zero transaction id for bridge-generated queries.
+const dnsQueryID = 0x7A11
+
 // LookupIP resolves a MagicDNS name through the tailnet and returns a
 // comma-separated list of addresses.
 func (b *Bridge) LookupIP(name string) (string, error) {
 	if err := b.Start(); err != nil {
 		return "", err
 	}
-	b.mu.Lock()
-	srv := b.srv
-	b.mu.Unlock()
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
-	ips, err := srv.LookupIP(ctx, "ip", name)
-	if err != nil {
-		return "", err
+	ips := make([]netip.Addr, 0, 2)
+	var lastErr error
+	for _, family := range []string{"ip4", "ip6"} {
+		got, err := b.lookupIPs(ctx, name, family)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		ips = append(ips, got...)
+	}
+	if len(ips) == 0 {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("no address records for %s", name)
+		}
+		return "", lastErr
 	}
 	out := make([]string, 0, len(ips))
 	for _, ip := range ips {
@@ -507,7 +591,7 @@ func (b *Bridge) Ping(host string) (string, error) {
 		return "", err
 	}
 	b.mu.Lock()
-	srv, lc := b.srv, b.lc
+	lc := b.lc
 	b.mu.Unlock()
 	ctx, cancel := context.WithTimeout(b.ctx, 15*time.Second)
 	defer cancel()
@@ -516,7 +600,7 @@ func (b *Bridge) Ping(host string) (string, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		ip = a
 	} else {
-		ips, err := srv.LookupIP(ctx, "ip4", host)
+		ips, err := b.lookupIPs(ctx, host, "ip4")
 		if err != nil || len(ips) == 0 {
 			return "", fmt.Errorf("resolve %s: %w", host, err)
 		}
@@ -534,7 +618,7 @@ func (b *Bridge) Ping(host string) (string, error) {
 
 // Version returns the embedded tailscale client version.
 func (b *Bridge) Version() string {
-	return "tailscale-tsnet/1.107"
+	return "tailscale-tsnet/1.104.7"
 }
 
 // ---------------------------------------------------------------------------
@@ -559,21 +643,20 @@ func (b *Bridge) answerDNS(query []byte) []byte {
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
 
-	// LookupIP goes straight through the backend's DNS manager and is the
+	// The backend DNS manager answers straight from the netmap, which is the
 	// reliable path on Android. localapi QueryDNS can return an empty body in
-	// the app process, so use it only for record types LookupIP cannot model.
+	// the app process, so keep it only as a fallback for other record types.
 	if question.Type == dnsmessage.TypeA || question.Type == dnsmessage.TypeAAAA {
-		network := "ip4"
+		family := "ip4"
 		if question.Type == dnsmessage.TypeAAAA {
-			network = "ip6"
+			family = "ip6"
 		}
-		name := strings.TrimSuffix(question.Name.String(), ".")
-		ips, err := srv.LookupIP(ctx, network, name)
-		if err == nil && len(ips) > 0 {
-			return packAddressAnswer(q, question, ips)
+		resp, err := b.queryDNS(ctx, query, family)
+		if err == nil && len(resp) > 0 {
+			return resp
 		}
 		if err != nil {
-			b.addLog("dns lookup %s %s: %v", question.Name, question.Type, err)
+			b.addLog("dns query %s %s: %v", question.Name, question.Type, err)
 		}
 	}
 
@@ -586,47 +669,6 @@ func (b *Bridge) answerDNS(query []byte) []byte {
 		return servFail(q)
 	}
 	return resp
-}
-
-func packAddressAnswer(q dnsmessage.Message, question dnsmessage.Question, ips []netip.Addr) []byte {
-	resp := dnsmessage.Message{
-		Header: dnsmessage.Header{
-			ID:                 q.Header.ID,
-			Response:           true,
-			OpCode:             q.Header.OpCode,
-			RecursionDesired:   q.Header.RecursionDesired,
-			RecursionAvailable: true,
-		},
-		Questions: q.Questions,
-	}
-	for _, ip := range ips {
-		hdr := dnsmessage.ResourceHeader{
-			Name:  question.Name,
-			Class: dnsmessage.ClassINET,
-			TTL:   5,
-		}
-		if question.Type == dnsmessage.TypeA && ip.Is4() {
-			hdr.Type = dnsmessage.TypeA
-			resp.Answers = append(resp.Answers, dnsmessage.Resource{
-				Header: hdr,
-				Body:   &dnsmessage.AResource{A: ip.As4()},
-			})
-		} else if question.Type == dnsmessage.TypeAAAA && ip.Is6() {
-			hdr.Type = dnsmessage.TypeAAAA
-			resp.Answers = append(resp.Answers, dnsmessage.Resource{
-				Header: hdr,
-				Body:   &dnsmessage.AAAAResource{AAAA: ip.As16()},
-			})
-		}
-	}
-	if len(resp.Answers) == 0 {
-		return servFail(q)
-	}
-	out, err := resp.Pack()
-	if err != nil {
-		return servFail(q)
-	}
-	return out
 }
 
 func servFail(q dnsmessage.Message) []byte {

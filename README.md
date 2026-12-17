@@ -13,7 +13,7 @@
   <img alt="Android 7.0+" src="docs/images/badges/android.svg" />
   <img alt="arm64-v8a" src="docs/images/badges/abi.svg" />
   <img alt="v2rayNG 2.4.2" src="docs/images/badges/v2rayng.svg" />
-  <img alt="Tailscale tsnet 1.107" src="docs/images/badges/tailscale.svg" />
+  <img alt="Tailscale tsnet 1.104.7" src="docs/images/badges/tailscale.svg" />
   <img alt="GPL-3.0" src="docs/images/badges/license.svg" />
 </p>
 
@@ -60,7 +60,7 @@
 | 组件 | 上游仓库 | 版本 / 提交 | 许可证 | 使用方式 |
 | --- | --- | --- | --- | --- |
 | **v2rayNG** | [2dust/v2rayNG](https://github.com/2dust/v2rayNG) | 本仓库即其 fork；改造基于 fork HEAD `8b4e966`（versionName `2.4.2` / versionCode `762`，含上游 Fix #6532）；上游 tag `2.4.2` 对应提交 `99a9106` | GPL-3.0 | 整个 Android App 的基础源码，保留上游 git 历史 |
-| **Tailscale tsnet** | [tailscale/tailscale](https://github.com/tailscale/tailscale) | `tailscale.com v1.107.0-pre.0.20261124123425-6dce0b211825` | BSD-3-Clause | Go 库；`libtailnet` 通过它实现用户态节点 |
+| **Tailscale tsnet** | [tailscale/tailscale](https://github.com/tailscale/tailscale) | `tailscale.com v1.104.7`（release tag；为对齐 1.104 分支基线，未用 1.106+） | BSD-3-Clause | Go 库；`libtailnet` 通过它实现用户态节点 |
 | **tailscale-android** | [tailscale/tailscale-android](https://github.com/tailscale/tailscale-android) | `main` 分支快照（下载于 2026-11-26；Go 依赖版本见 `go.mod`） | BSD-3-Clause | 仅作 Android 适配参考；**未编译、未复用其 UI/AAR** |
 | **AndroidLibXrayLite** | [2dust/AndroidLibXrayLite](https://github.com/2dust/AndroidLibXrayLite) | `e23aca42e775ea9c31dc4e37a3472927caa3b9cf` | LGPL-3.0 | 提供 Xray 的 Go 源码/AAR 构建入口 |
 | **Xray-core** | [XTLS/Xray-core](https://github.com/XTLS/Xray-core) | `v1.260327.1-0.20261109052709-676eaf66f8f0` | MPL-2.0 | 经 AndroidLibXrayLite 编译进 `libv2ray.aar` |
@@ -436,7 +436,7 @@ ABI=x86_64       GOMOBILE_TARGET=android/amd64 ./build-native.sh
 - v2rayNG fork 起点 `8b4e966`（versionName `2.4.2` / versionCode `762`，含上游 Fix #6532；上游 tag `2.4.2` = `99a9106`）
 - AndroidLibXrayLite `e23aca42e775ea9c31dc4e37a3472927caa3b9cf`
 - hev-socks5-tunnel `75dbc1e9ace6c70d3d1b94df7c283efe1de7effc`
-- tailscale.com `v1.107.0-pre.0.20261124123425-6dce0b211825`
+- tailscale.com `v1.104.7`
 - gomobile `golang.org/x/mobile v0.0.0-20261011034528-197770444867`
 
 ---
@@ -496,8 +496,9 @@ tsnet 使用设备本身的网络直连 Tailscale，不经过 Xray 代理。如�
 2. **Android 禁止 app UID 用 netlink 枚举网卡**：Go `net.Interfaces()` 报 `netlinkrib: permission denied`。Kotlin 侧用 `NetworkInterface` 生成 JSON，`SetInterfacesJSON()` 注册 `netmon.RegisterInterfaceGetter`。
 3. **Tailscale 日志目录 panic**：Android 无 HOME/cache 目录，`logpolicy` 找不到日志状态目录。启动前设置 `TS_LOGS_DIR` / `TMPDIR` 到应用私有目录。
 4. **`JsonUtil.parseString` 只解析 JSON 对象**：解析域名数组失败，导致 MagicDNS 域名退化成只有 `domain:ts.net`。改为 `JsonParser.parseString(...).takeIf { it.isJsonArray }`。
-5. **Android 进程里 localapi `QueryDNS` 返回空**：A/AAAA 改用 `Server.LookupIP()` 直接构造应答，其它类型仍走 `QueryDNS`。
+5. **Android 进程里 localapi `QueryDNS` 返回空**：A/AAAA 改走后端 DNS manager 直接应答，其它类型仍回退 `QueryDNS`。从 1.107 降到 1.104.7 后，`tsnet.Server.LookupIP()` 已不存在，桥接改为 `Server.Sys().DNSManager.GetOK()` 拿 `dns.Manager`，用 `manager.Query(ctx, 原始查询报文, "ip4"/"ip6", ...)` 直接返回响应；`LookupIP`/`Ping` 解析 A/AAAA 再取地址。
 6. **单 VpnService 的配置时机**：Xray 配置只在启动/重启生成，切换 Tailscale 路由开关后要重启代理。
+7. **版本降级要重新 bind**：`libv2ray.aar` 是构建产物，改 `go.mod` 里的 tailscale 版本后必须重跑 `build-native.sh`（或 `gomobile bind`），只改 Gradle 不会更新内嵌的 Go 运行时版本。
 
 ---
 

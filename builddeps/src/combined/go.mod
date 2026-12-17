@@ -7,7 +7,7 @@ require (
 	github.com/xtls/xray-core v1.260327.1-0.20261109052709-676eaf66f8f0
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867
 	golang.org/x/net v0.62.0
-	tailscale.com v1.107.0-pre.0.20261124123425-6dce0b211825
+	tailscale.com v1.104.7
 )
 
 require (
