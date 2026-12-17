@@ -699,7 +699,9 @@ object CoreConfigManager {
      * in userspace (tsnet) and listens on loopback; Xray sends destinations that
      * belong to the tailnet to that SOCKS5 listener, while everything else keeps
      * following the user's proxy rules. MagicDNS names are resolved by the
-     * bridge's DNS listener through a domain-scoped DNS server entry.
+     * bridge's DNS listener through a domain-scoped DNS server entry; turning
+     * MagicDNS off drops that entry so only the domains the user listed by hand
+     * are served by the bridge.
      */
     private fun configureTailscale(v2rayConfig: V2rayConfig) {
         if (!SettingsManager.isTailscaleEnabled()) return
@@ -784,13 +786,15 @@ object CoreConfigManager {
                 outboundTag = AppConfig.TAG_TAILSCALE
             )
         )
-        v2rayConfig.routing.rules.add(
-            insertAt,
-            V2rayConfig.RoutingBean.RulesBean(
-                domain = ArrayList(domains),
-                outboundTag = AppConfig.TAG_TAILSCALE
+        if (domains.isNotEmpty()) {
+            v2rayConfig.routing.rules.add(
+                insertAt,
+                V2rayConfig.RoutingBean.RulesBean(
+                    domain = ArrayList(domains),
+                    outboundTag = AppConfig.TAG_TAILSCALE
+                )
             )
-        )
+        }
 
         val dns = v2rayConfig.dns ?: return
         val servers = dns.servers ?: ArrayList()
@@ -799,6 +803,9 @@ object CoreConfigManager {
             it is V2rayConfig.DnsBean.ServersBean &&
                     it.address == AppConfig.LOOPBACK && it.port == dnsPort
         }
+        // With MagicDNS off and no manual domains the bridge DNS server is not
+        // injected at all, so every name is resolved by the local DNS servers.
+        if (domains.isEmpty()) return
         servers.add(
             0,
             V2rayConfig.DnsBean.ServersBean(

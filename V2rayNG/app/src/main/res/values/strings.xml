@@ -630,6 +630,10 @@
     <string name="tailscale_hostname_summary">Name shown in the Tailscale admin console.</string>
     <string name="tailscale_auth_key">Auth key (optional)</string>
     <string name="tailscale_auth_key_summary">Join without opening a browser. Applied on the next start.</string>
+    <string name="tailscale_magicdns">MagicDNS</string>
+    <string name="tailscale_magicdns_summary">Resolve tailnet device names through Tailscale. Off keeps all DNS on your local servers; only the extra domains below still use Tailscale.</string>
+    <string name="tailscale_extra_domains">Extra Tailscale domains</string>
+    <string name="tailscale_extra_domains_summary">Comma separated. A bare host name matches only that host, *.example.com matches the whole suffix. Applied when the VPN reconnects.</string>
     <string name="tailscale_advanced">Advanced</string>
     <string name="tailscale_logs">Bridge logs</string>
     <string name="tailscale_details">Details</string>

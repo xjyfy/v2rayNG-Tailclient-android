@@ -44,11 +44,14 @@ class TailscaleDebugReceiver : BroadcastReceiver() {
         File(context.filesDir, "debug_tailscale_config.txt").writeText(report)
 
         if (intent.getBooleanExtra("probe", false)) {
+            val probeName = intent.getStringExtra("name").orEmpty()
+                .ifBlank { "testpeer.test.local" }
             Thread {
                 val probe = buildString {
                     appendLine("running=${TailscaleManager.isStarted()}")
-                    appendLine("lookup=${TailscaleManager.lookup("testpeer.test.local")}")
-                    appendLine("dns=${TailscaleManager.probeDns("testpeer.test.local")}")
+                    appendLine("probeName=$probeName")
+                    appendLine("lookup=${TailscaleManager.lookup(probeName)}")
+                    appendLine("dns=${TailscaleManager.probeDns(probeName)}")
                     appendLine("status=${TailscaleManager.rawStatusJson()}")
                     appendLine("logs=")
                     appendLine(TailscaleManager.logs().takeLast(12000))

@@ -102,6 +102,10 @@ fun TailscaleScreen(onBackClick: () -> Unit) {
     var pingResult by remember { mutableStateOf<String?>(null) }
     var acceptRoutes by remember { mutableStateOf(SettingsManager.isTailscaleAcceptRoutes()) }
     var routeAll by remember { mutableStateOf(SettingsManager.isTailscaleRouteAll()) }
+    var magicDns by remember { mutableStateOf(SettingsManager.isTailscaleMagicDns()) }
+    var extraDomains by remember {
+        mutableStateOf(SettingsManager.getTailscaleExtraDomainsRaw())
+    }
     var exitNodeId by remember { mutableStateOf(SettingsManager.getTailscaleExitNode()) }
     var hostname by remember { mutableStateOf(SettingsManager.getTailscaleHostname()) }
     var authKey by remember { mutableStateOf(SettingsManager.getTailscaleAuthKey()) }
@@ -369,6 +373,39 @@ fun TailscaleScreen(onBackClick: () -> Unit) {
                             routeAll = checked
                             MmkvManager.encodeSettings(AppConfig.PREF_TAILSCALE_ROUTE_ALL, checked)
                         }
+                    )
+                }
+                item {
+                    SettingsSwitchItem(
+                        title = stringResource(R.string.tailscale_magicdns),
+                        summary = stringResource(R.string.tailscale_magicdns_summary),
+                        checked = magicDns,
+                        onCheckedChange = { checked ->
+                            magicDns = checked
+                            MmkvManager.encodeSettings(
+                                AppConfig.PREF_TAILSCALE_MAGICDNS, checked
+                            )
+                        }
+                    )
+                }
+                item {
+                    SettingsEditItem(
+                        title = stringResource(R.string.tailscale_extra_domains),
+                        value = extraDomains,
+                        onValueChanged = { value ->
+                            extraDomains = value
+                            MmkvManager.encodeSettings(
+                                AppConfig.PREF_TAILSCALE_EXTRA_DOMAINS, value.trim()
+                            )
+                        }
+                    )
+                }
+                item {
+                    Text(
+                        text = stringResource(R.string.tailscale_extra_domains_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
                 item {

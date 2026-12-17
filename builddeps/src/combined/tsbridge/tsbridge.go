@@ -42,6 +42,8 @@ const (
 	statusTimeout  = 8 * time.Second
 	loginWaitLimit = 15 * time.Second
 	maxLogLines    = 800
+	nameCacheTTL   = 15 * time.Second
+	dnsAnswerTTL   = 60
 )
 
 // Bridge is a gomobile-friendly wrapper around a tsnet.Server.
@@ -64,6 +66,16 @@ type Bridge struct {
 
 	logMu  sync.Mutex
 	logBuf []string
+
+	dnsMu     sync.Mutex
+	nameCache map[string]nameCacheEntry
+}
+
+// nameCacheEntry caches one netmap name lookup so a DNS query burst does not
+// call Status() for every packet.
+type nameCacheEntry struct {
+	addrs   []netip.Addr
+	expires time.Time
 }
 
 // NewBridge creates a bridge that stores its node state in dataDir.
@@ -500,6 +512,124 @@ func (b *Bridge) dnsManager() *taildns.Manager {
 	return m
 }
 
+// normalizeDNSName lowercases a DNS name and drops the trailing dot so netmap
+// names and query names compare equal.
+func normalizeDNSName(name string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+}
+
+// netmapAddresses resolves a name from the netmap carried in the backend
+// status. On Android the tsnet resolver has no upstream servers and an empty
+// host table, so its Query path always returns SERVFAIL for tailnet names;
+// the netmap in Status is the reliable MagicDNS source in this build.
+func (b *Bridge) netmapAddresses(ctx context.Context, name string) ([]netip.Addr, error) {
+	key := normalizeDNSName(name)
+	if key == "" {
+		return nil, errors.New("empty name")
+	}
+
+	b.dnsMu.Lock()
+	if entry, ok := b.nameCache[key]; ok && time.Now().Before(entry.expires) {
+		addrs := entry.addrs
+		b.dnsMu.Unlock()
+		return addrs, nil
+	}
+	b.dnsMu.Unlock()
+
+	b.mu.Lock()
+	lc := b.lc
+	b.mu.Unlock()
+	if lc == nil {
+		return nil, errors.New("tailscale client is not ready")
+	}
+	st, err := lc.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	fresh := make(map[string]nameCacheEntry, len(st.Peer)+2)
+	record := func(peer *ipnstate.PeerStatus) {
+		if peer == nil || len(peer.TailscaleIPs) == 0 {
+			return
+		}
+		entry := nameCacheEntry{
+			addrs:   append([]netip.Addr(nil), peer.TailscaleIPs...),
+			expires: now.Add(nameCacheTTL),
+		}
+		for _, candidate := range []string{peer.DNSName, peer.HostName} {
+			if k := normalizeDNSName(candidate); k != "" {
+				fresh[k] = entry
+			}
+		}
+	}
+	record(st.Self)
+	for _, peer := range st.Peer {
+		record(peer)
+	}
+
+	b.dnsMu.Lock()
+	b.nameCache = fresh
+	b.dnsMu.Unlock()
+	b.addLog("dns netmap cache: %d names", len(fresh))
+
+	entry, ok := fresh[key]
+	if !ok {
+		return nil, fmt.Errorf("no tailnet name %q", name)
+	}
+	return entry.addrs, nil
+}
+
+// answerAddress builds an A or AAAA response from netmap addresses and returns
+// nil when no address of the requested family exists.
+func answerAddress(q dnsmessage.Message, addrs []netip.Addr, family string) []byte {
+	if len(q.Questions) == 0 {
+		return nil
+	}
+	question := q.Questions[0]
+	resp := dnsmessage.Message{
+		Header: dnsmessage.Header{
+			ID:                 q.Header.ID,
+			Response:           true,
+			RecursionDesired:   q.Header.RecursionDesired,
+			RecursionAvailable: true,
+		},
+		Questions: q.Questions,
+	}
+	for _, addr := range addrs {
+		switch {
+		case family == "ip4" && addr.Is4():
+			resp.Answers = append(resp.Answers, dnsmessage.Resource{
+				Header: dnsmessage.ResourceHeader{
+					Name:  question.Name,
+					Type:  dnsmessage.TypeA,
+					Class: dnsmessage.ClassINET,
+					TTL:   dnsAnswerTTL,
+				},
+				Body: &dnsmessage.AResource{A: addr.As4()},
+			})
+		case family == "ip6" && addr.Is6() && !addr.Is4In6():
+			resp.Answers = append(resp.Answers, dnsmessage.Resource{
+				Header: dnsmessage.ResourceHeader{
+					Name:  question.Name,
+					Type:  dnsmessage.TypeAAAA,
+					Class: dnsmessage.ClassINET,
+					TTL:   dnsAnswerTTL,
+				},
+				Body: &dnsmessage.AAAAResource{AAAA: addr.As16()},
+			})
+		}
+	}
+	if len(resp.Answers) == 0 {
+		return nil
+	}
+	out, err := resp.Pack()
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
 // queryDNS runs one DNS query packet through the backend resolver.
 func (b *Bridge) queryDNS(ctx context.Context, query []byte, family string) ([]byte, error) {
 	m := b.dnsManager()
@@ -509,8 +639,31 @@ func (b *Bridge) queryDNS(ctx context.Context, query []byte, family string) ([]b
 	return m.Query(ctx, query, family, netip.AddrPort{})
 }
 
+// filterFamily keeps the addresses that match the requested DNS family.
+func filterFamily(addrs []netip.Addr, family string) []netip.Addr {
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		if family == "ip6" {
+			if addr.Is6() && !addr.Is4In6() {
+				out = append(out, addr)
+			}
+			continue
+		}
+		if addr.Is4() {
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
 // lookupIPs resolves one MagicDNS name and returns its A or AAAA addresses.
 func (b *Bridge) lookupIPs(ctx context.Context, name, family string) ([]netip.Addr, error) {
+	if addrs, err := b.netmapAddresses(ctx, name); err == nil {
+		if filtered := filterFamily(addrs, family); len(filtered) > 0 {
+			return filtered, nil
+		}
+	}
+
 	qtype := dnsmessage.TypeA
 	if family == "ip6" {
 		qtype = dnsmessage.TypeAAAA
@@ -651,6 +804,14 @@ func (b *Bridge) answerDNS(query []byte) []byte {
 		if question.Type == dnsmessage.TypeAAAA {
 			family = "ip6"
 		}
+		if addrs, nmErr := b.netmapAddresses(ctx, question.Name.String()); nmErr == nil {
+			if resp := answerAddress(q, addrs, family); len(resp) > 0 {
+				b.addLog("dns netmap %s -> %v", question.Name, addrs)
+				return resp
+			}
+		} else {
+			b.addLog("dns netmap %s: %v", question.Name, nmErr)
+		}
 		resp, err := b.queryDNS(ctx, query, family)
 		if err == nil && len(resp) > 0 {
 			return resp
@@ -674,7 +835,6 @@ func (b *Bridge) answerDNS(query []byte) []byte {
 func servFail(q dnsmessage.Message) []byte {
 	q.Header.Response = true
 	q.Header.RCode = dnsmessage.RCodeServerFailure
-	q.Questions = nil
 	q.Answers = nil
 	out, err := q.Pack()
 	if err != nil {

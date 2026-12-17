@@ -147,7 +147,7 @@ object TailscaleManager {
             peer.dnsName.takeIf { it.isNotBlank() }?.let { domains += "full:$it" }
             peer.hostName.takeIf { it.isNotBlank() }?.let { domains += "full:${it.lowercase()}" }
         }
-        if (domains != SettingsManager.getTailscaleDomains().toSet()) {
+        if (domains != SettingsManager.getStoredTailscaleDomains().toSet()) {
             SettingsManager.saveTailscaleDomains(domains.toList())
         }
     }

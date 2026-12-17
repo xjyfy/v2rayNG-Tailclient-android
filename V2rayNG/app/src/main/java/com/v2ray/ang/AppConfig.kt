@@ -97,6 +97,8 @@ object AppConfig {
     const val PREF_TAILSCALE_ACCEPT_ROUTES = "pref_tailscale_accept_routes"
     const val PREF_TAILSCALE_ROUTE_ALL = "pref_tailscale_route_all"
     const val PREF_TAILSCALE_DOMAINS = "pref_tailscale_domains"
+    const val PREF_TAILSCALE_MAGICDNS = "pref_tailscale_magicdns"
+    const val PREF_TAILSCALE_EXTRA_DOMAINS = "pref_tailscale_extra_domains"
     const val PREF_TAILSCALE_CONTROL_URL = "pref_tailscale_control_url"
     const val TAILSCALE_SOCKS_PORT_DEFAULT = 11808
     const val TAILSCALE_DNS_PORT_DEFAULT = 15353

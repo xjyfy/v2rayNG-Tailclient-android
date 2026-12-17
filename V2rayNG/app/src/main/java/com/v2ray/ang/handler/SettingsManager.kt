@@ -462,22 +462,34 @@ object SettingsManager {
     }
 
     /**
-     * Domains that must be resolved by the Tailscale bridge's DNS server:
-     * the MagicDNS suffix plus every peer's short and full DNS name.
+     * Domains that must be handled by the Tailscale bridge: the MagicDNS
+     * suffix plus every peer name when MagicDNS is on, plus the domains the
+     * user added by hand. Empty means tailnet names are resolved by the local
+     * DNS servers instead.
      */
     fun getTailscaleDomains(): List<String> {
-        val raw = MmkvManager.decodeSettingsString(AppConfig.PREF_TAILSCALE_DOMAINS).orEmpty()
-        if (raw.isBlank()) return listOf("domain:ts.net")
-        return try {
-            val element = com.google.gson.JsonParser.parseString(raw)
-            if (!element.isJsonArray) return listOf("domain:ts.net")
-            val out = element.asJsonArray.mapNotNull {
-                it.takeIf { e -> e.isJsonPrimitive }?.asString
-            }
-            (out + "domain:ts.net").distinct()
-        } catch (_: Exception) {
-            listOf("domain:ts.net")
-        }
+        return TailscaleDomainRules.combined(
+            MmkvManager.decodeSettingsBool(AppConfig.PREF_TAILSCALE_MAGICDNS, true),
+            MmkvManager.decodeSettingsString(AppConfig.PREF_TAILSCALE_DOMAINS).orEmpty(),
+            MmkvManager.decodeSettingsString(AppConfig.PREF_TAILSCALE_EXTRA_DOMAINS).orEmpty()
+        )
+    }
+
+    /** MagicDNS forwarding toggle. */
+    fun isTailscaleMagicDns(): Boolean {
+        return MmkvManager.decodeSettingsBool(AppConfig.PREF_TAILSCALE_MAGICDNS, true)
+    }
+
+    /** Domains persisted from the netmap, without the manual additions. */
+    fun getStoredTailscaleDomains(): List<String> {
+        return TailscaleDomainRules.parseStored(
+            MmkvManager.decodeSettingsString(AppConfig.PREF_TAILSCALE_DOMAINS).orEmpty()
+        )
+    }
+
+    /** Raw text of the user-defined Tailscale domains. */
+    fun getTailscaleExtraDomainsRaw(): String {
+        return MmkvManager.decodeSettingsString(AppConfig.PREF_TAILSCALE_EXTRA_DOMAINS).orEmpty()
     }
 
     fun saveTailscaleDomains(domains: List<String>) {
@@ -671,4 +683,74 @@ object SettingsManager {
         }
     }
 
+}
+
+/**
+ * Pure conversion of the stored Tailscale domain settings into Xray domain
+ * rules. Kept out of MMKV so the parsing stays unit-testable.
+ */
+object TailscaleDomainRules {
+    /** Keeps the public ts.net suffix working before the netmap is loaded. */
+    const val FALLBACK_RULE = "domain:ts.net"
+
+    private val SEPARATORS = Regex("[,;\\s]+")
+
+    /**
+     * Reads the JSON array persisted from the netmap.
+     */
+    fun parseStored(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val element = com.google.gson.JsonParser.parseString(raw)
+            if (!element.isJsonArray) return emptyList()
+            element.asJsonArray.mapNotNull {
+                it.takeIf { e -> e.isJsonPrimitive }?.asString
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Entries typed by the user. A bare host name becomes an exact `full:`
+     * match, `*.example.com` and `.example.com` become `domain:example.com`,
+     * and `domain:`/`full:` prefixes are kept as written.
+     */
+    fun parseExtra(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val out = ArrayList<String>()
+        raw.split(SEPARATORS).forEach { token ->
+            val value = token.trim()
+            if (value.isEmpty()) return@forEach
+            val rule = when {
+                value.startsWith("domain:", ignoreCase = true) ->
+                    "domain:" + normalizeName(value.substringAfter(':'))
+                value.startsWith("full:", ignoreCase = true) ->
+                    "full:" + normalizeName(value.substringAfter(':'))
+                value.startsWith("*.") -> "domain:" + normalizeName(value.substring(2))
+                value.startsWith(".") -> "domain:" + normalizeName(value)
+                else -> "full:" + normalizeName(value)
+            }
+            if (rule.endsWith(":")) return@forEach
+            out += rule
+        }
+        return out.distinct()
+    }
+
+    /**
+     * MagicDNS-derived rules; empty when MagicDNS forwarding is disabled.
+     */
+    fun magicDnsRules(enabled: Boolean, rawStored: String): List<String> {
+        if (!enabled) return emptyList()
+        return (parseStored(rawStored) + FALLBACK_RULE).distinct()
+    }
+
+    /** Rules used for both the bridge DNS server and the routing rule. */
+    fun combined(enabled: Boolean, rawStored: String, rawExtra: String): List<String> {
+        return (magicDnsRules(enabled, rawStored) + parseExtra(rawExtra)).distinct()
+    }
+
+    private fun normalizeName(name: String): String {
+        return name.trim().trim('.').lowercase()
+    }
 }

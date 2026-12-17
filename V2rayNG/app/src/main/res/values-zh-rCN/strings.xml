@@ -627,6 +627,10 @@
     <string name="tailscale_hostname_summary">显示在 Tailscale 管理后台的设备名。</string>
     <string name="tailscale_auth_key">Auth Key（可选）</string>
     <string name="tailscale_auth_key_summary">无需浏览器即可加入网络，下次启动生效。</string>
+    <string name="tailscale_magicdns">MagicDNS</string>
+    <string name="tailscale_magicdns_summary">用 Tailscale 解析 tailnet 设备名。关闭后所有 DNS 都走本地服务器，只有下面自定义的域名仍交给 Tailscale。</string>
+    <string name="tailscale_extra_domains">额外走 Tailscale 的域名</string>
+    <string name="tailscale_extra_domains_summary">逗号分隔。只写主机名则仅匹配该主机，写成 *.example.com 匹配整个后缀。重连 VPN 后生效。</string>
     <string name="tailscale_advanced">高级</string>
     <string name="tailscale_logs">桥接日志</string>
     <string name="tailscale_details">详情</string>

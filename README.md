@@ -235,7 +235,8 @@ Android 同一时间只允许一个 `VpnService` 生效。官方 Tailscale 和 v
 | 官方 Tailscale 登录 | ✅ | 浏览器登录 URL、Auth Key |
 | 自建 Headscale | ✅ | 高级 → 控制服务器 |
 | 账号 / 在线状态 / 设备列表 | ✅ | 名称、OS、IP、流量、在线状态、Exit Node 标记 |
-| MagicDNS | ✅ | 自定义 tailnet 后缀、peer 短名/FQDN |
+| MagicDNS | ✅ | 自定义 tailnet 后缀、peer 短名/FQDN；高级里可开关 |
+| 自定义走 Tailscale 的域名 | ✅ | 营销域名/内网域名按需分流，如 `ai.linspirer.com` |
 | Exit Node 选择 | ✅ | 选择后 tailnet 路由走该节点 |
 | 接受子网路由 | ✅ | `RouteAll` |
 | 全部流量走 Tailscale | ✅ | 需 Exit Node；外网绕过 Xray |
@@ -307,6 +308,17 @@ APK 为 **debug 签名**，仅用于测试；正式分发请用你自己的 keys
 - 如果要让**外网流量也走 Exit Node**，打开 **全部流量走 Tailscale**。
 - 修改 Exit Node / Route all / 启用开关后，**重启一次代理 VPN**，让 Xray 重新生成配置。
 
+### 6. MagicDNS 与自定义域名（可选）
+
+高级区两个开关/输入项，控制「哪些域名交给 Tailscale 解析与出站」：
+
+| 设置 | 说明 |
+| :--- | :--- |
+| **MagicDNS** | 默认开。开启时 `*.ts.net`、当前 tailnet 后缀、各 peer 的 FQDN/短名都由 App 内的 `127.0.0.1:15353` 解析；关闭后这些都不再注入，全部 DNS 交回本地 DNS 服务器 |
+| **额外走 Tailscale 的域名** | 逗号分隔。只写主机名（`ai.linspirer.com`）= 仅精确匹配该主机；`*.example.com` 或 `.example.com` = 匹配整个后缀；也可直接写 `domain:` / `full:` 前缀 |
+
+典型场景：某内网服务的公网 A 记录指向 tailnet 的 `100.64.x.x`（例如 `ai.linspirer.com → 100.64.0.15`），但手机流量走 Xray 时会按域名分流到境外节点，导致打不开。把该域名加进「额外走 Tailscale 的域名」即可，**不必**把整个 `linspirer.com` 交给 tailnet。改完重启一次代理 VPN 生效。
+
 ---
 
 ## 实测验证
@@ -322,6 +334,10 @@ APK 为 **debug 签名**，仅用于测试；正式分发请用你自己的 keys
 | VPN 开启时访问 `http://100.64.0.1:8081` | ✅ 返回 testpeer 页面 |
 | VPN 开启时访问 `http://testpeer.test.local:8081` | ✅ MagicDNS 解析并访问成功 |
 | 官方 controlplane 连通 + 登录 URL | ✅ URL 正常生成（真实账号 SSO 需自行完成） |
+| 真机 PJZ110 / Android 17 + 自建 Headscale | ✅ 登录成功，`willenphone` = `100.64.0.7` |
+| 真机 MagicDNS（`127.0.0.1:15353`） | ✅ `aibox.lsp.com → 100.64.0.15`，A/AAAA 均正确 |
+| 真机自定义域名 `ai.linspirer.com` | ✅ 经 Xray SOCKS 域名分流回 tailnet，HTTPS 200 |
+| MagicDNS 关闭 + 仅留自定义域名 | ✅ `ai.linspirer.com` 仍 200，其它 tailnet 名字不再分流 |
 | Exit Node 数据面 | ⏳ 规则已实现，未接真实 Exit Node 压测 |
 | 入站 / ICMP / Taildrop | ❌ 用户态模式限制 |
 
@@ -483,6 +499,19 @@ tsnet 使用设备本身的网络直连 Tailscale，不经过 Xray 代理。如�
 </details>
 
 <details>
+<summary><b>改了控制服务器 / Auth Key，为什么下次打开还是旧值？</b></summary>
+
+`SetControlURL()` / Auth Key 只在 `Bridge.start()` 之前生效，而 Tailscale 服务在 App 启动时就已拉起。改完这两个值后，把 **启用 Tailscale** 关掉再打开（让服务重新创建 bridge），新的控制服务器才会生效。
+</details>
+
+<details>
+<summary><b>内网域名在手机上打不开，电脑却能开？</b></summary>
+
+该域名的公网 A 记录指向 `100.64.x.x`（tailnet 地址）。手机流量走 Xray 时，域名会被嗅探成域名规则匹配，`100.64.0.0/10` 的 IP 规则不生效，于是被送到境外节点，进不了内网。
+处理：高级 → **额外走 Tailscale 的域名** 里加上该域名（只写主机名就是精确匹配），重启一次代理 VPN。
+</details>
+
+<details>
 <summary><b>可以只用 Tailscale、不用代理吗？</b></summary>
 
 可以。保持 Tailscale 启用即可；但如果不启动 v2rayNG 的 VPN，系统流量不会进入 TUN，Tailscale 只作为本机上的节点运行，其它应用不会自动走 tailnet。要接管流量仍需启动 VPN。
@@ -499,6 +528,8 @@ tsnet 使用设备本身的网络直连 Tailscale，不经过 Xray 代理。如�
 5. **Android 进程里 localapi `QueryDNS` 返回空**：A/AAAA 改走后端 DNS manager 直接应答，其它类型仍回退 `QueryDNS`。从 1.107 降到 1.104.7 后，`tsnet.Server.LookupIP()` 已不存在，桥接改为 `Server.Sys().DNSManager.GetOK()` 拿 `dns.Manager`，用 `manager.Query(ctx, 原始查询报文, "ip4"/"ip6", ...)` 直接返回响应；`LookupIP`/`Ping` 解析 A/AAAA 再取地址。
 6. **单 VpnService 的配置时机**：Xray 配置只在启动/重启生成，切换 Tailscale 路由开关后要重启代理。
 7. **版本降级要重新 bind**：`libv2ray.aar` 是构建产物，改 `go.mod` 里的 tailscale 版本后必须重跑 `build-native.sh`（或 `gomobile bind`），只改 Gradle 不会更新内嵌的 Go 运行时版本。
+8. **1.104.7 的 tsnet 内部 resolver 无上游**：`dns: Set: {DefaultResolvers:[] ...}`，`DNSManager.Query` 对任何名字都回 `SERVFAIL`。MagicDNS 改为**从 netmap 自答**：`LocalClient.Status()` 取 Self/Peer 的 `DNSName` / `HostName` → `TailscaleIPs`，本地做 15 秒缓存的整表映射，命中就构造 A/AAAA 应答（TTL 60），未命中再退 `DNSManager.Query` → `QueryDNS`。
+9. **控制服务器 / Auth Key 写入时机**：`SetControlURL()`、Auth Key 只在 `start()` 前生效。若先起了服务再写 MMKV，就会出现「点登录跳到官方 Tailscale 页面」；关掉再打开 Tailscale 开关即可。
 
 ---
 
